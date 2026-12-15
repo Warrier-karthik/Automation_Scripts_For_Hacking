@@ -1,41 +1,65 @@
 package main
 
 import (
-	"fmt"
-	"flag"
+	"net/http"
 	"os"
 	"strings"
-	"net/http"
+	"time"
 )
 
-
-func openFile(path string) (words []string) {
-	content, err := os.ReadFile(path);
-	if err != nil {
-		fmt.Println("File doesn't exist");
-		os.Exit(1);
-	}
-	words = strings.Fields(string(content));
-	return words;
+type Resp struct {
+	statusCode int
+	word       string
 }
 
-func main() {
-	path := flag.String("path", "commont.txt", "path of the word text");
-	url := flag.String("url", "", "URL");
-	flag.Parse();
-	if *url == "" {
-		fmt.Println("Enter the url");
-		os.Exit(1);
+func openFile(path string, dirTask *Task) ([]string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		dirTask.Logf("[!] Wordlist file '%s' doesn't exist: %v\n", path, err)
+		return nil, err
 	}
-	words := openFile(*path);
-	fmt.Println(words);
-	for word := range words {
-		resp, err := http.Get(*url+"/"+words[word]);
-		if err != nil {
-			fmt.Println("Error:", err);
-		}
-		defer resp.Body.Close();
-		fmt.Println(*url+"/"+words[word]+"---->", resp.StatusCode);
+	words := strings.Fields(string(content))
+	return words, nil
+}
+
+func busting(path string, targetURLs []string, dirTask *Task) []Resp {
+	var responses []Resp
+	dirTask.SetStatus("RUNNING")
+
+	words, err := openFile(path, dirTask)
+	if err != nil {
+		dirTask.SetStatus("ERROR")
+		return responses
 	}
 
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+	}
+
+	for _, baseURL := range targetURLs {
+		dirTask.Logf("[*] Busting %s with %d words from %s...\n\n", baseURL, len(words), path)
+
+		for _, word := range words {
+			fullURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(word, "/")
+			resp, err := client.Get(fullURL)
+			if err != nil {
+				continue
+			}
+			resp.Body.Close()
+
+			if resp.StatusCode != http.StatusNotFound {
+				response := Resp{
+					word:       word,
+					statusCode: resp.StatusCode,
+				}
+				responses = append(responses, response)
+				dirTask.Logf("[%d] /%s\n", resp.StatusCode, word)
+			}
+		}
+		dirTask.Logf("\n")
+	}
+
+	dirTask.Logf("[+] Directory busting complete. Found %d endpoints.\n", len(responses))
+	dirTask.SetStatus("DONE")
+	return responses
 }
